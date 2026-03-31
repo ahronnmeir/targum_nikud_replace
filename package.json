@@ -1,0 +1,14 @@
+{
+  "name": "onkelos-nikud-tool",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "express": "^5.2.1",
+    "fast-xml-parser": "^5.5.9",
+    "jszip": "^3.10.1",
+    "multer": "^2.1.1"
+  }
+}

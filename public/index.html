@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Onkelos Viewer</title>
+  <style>
+    :root {
+      --bg: #f6f1e7;
+      --panel: #fffdf8;
+      --border: #d8c9ac;
+      --text: #2c2216;
+      --muted: #6f6049;
+      --accent-2: #efe1c1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      background:
+        radial-gradient(circle at top left, #fff8e6 0, transparent 24rem),
+        linear-gradient(180deg, #f5eddc 0%, var(--bg) 100%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .app {
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+      min-height: 100vh;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      align-items: center;
+      padding: 0.45rem 0.7rem;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 252, 245, 0.92);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .toolbar label {
+      color: var(--muted);
+    }
+    select, button {
+      font: inherit;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      padding: 0.38rem 0.72rem;
+      background: #fffefb;
+      color: var(--text);
+    }
+    button {
+      cursor: pointer;
+      background: linear-gradient(180deg, #fff8e9 0%, var(--accent-2) 100%);
+    }
+    .panes {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.6rem;
+      padding: 0.6rem;
+      min-height: 0;
+    }
+    .panel {
+      min-width: 0;
+      min-height: 70vh;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      background: rgba(255, 253, 248, 0.96);
+      box-shadow: 0 18px 40px rgba(93, 69, 29, 0.08);
+      display: grid;
+      grid-template-rows: auto 1fr;
+      overflow: hidden;
+    }
+    .panel h2 {
+      margin: 0;
+      padding: 0.45rem 0.7rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.92rem;
+      line-height: 1.2;
+      color: var(--muted);
+    }
+    .panel-body {
+      min-height: 0;
+      direction: ltr;
+    }
+    .text-pane {
+      min-height: 0;
+      height: 100%;
+      padding: 1rem 1.1rem 1.4rem;
+      background: transparent;
+      color: var(--text);
+      font: 1.45rem/1.9 Georgia, "Times New Roman", serif;
+      overflow: auto;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .commentary-pane {
+      cursor: text;
+    }
+    .commentary-content {
+      direction: rtl;
+      unicode-bidi: plaintext;
+      text-align: right;
+      white-space: pre-wrap;
+      min-height: 100%;
+    }
+    .commentary-token {
+      display: inline;
+    }
+    .commentary-word {
+      display: inline;
+      padding: 0 0.06em;
+      border-radius: 0.2em;
+      cursor: pointer;
+    }
+    .commentary-word.is-selected {
+      background: rgba(141, 95, 36, 0.18);
+      box-shadow: inset 0 0 0 1px rgba(141, 95, 36, 0.28);
+    }
+    .status {
+      padding: 0.32rem 0.7rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      background: rgba(255, 252, 245, 0.92);
+      font-size: 0.9rem;
+      line-height: 1.25;
+    }
+    @media (max-width: 900px) {
+      .panes {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div id="status" class="status">Loading…</div>
+    <div class="toolbar">
+      <button id="fetchBtn" type="button">Fetch from AlHaTorah</button>
+      <button id="sourceBtn" type="button">Load Source File</button>
+      <button id="commentaryBtn" type="button">Load Commentary TXT</button>
+      <button id="saveCommentaryBtn" type="button">Save Commentary TXT</button>
+      <button id="undoBtn" type="button">Undo</button>
+      <input id="sourceInput" type="file" accept=".txt" hidden>
+      <input id="commentaryInput" type="file" accept=".txt" hidden>
+    </div>
+    <div class="panes">
+      <section class="panel">
+        <h2>Commentary (TXT)</h2>
+        <div class="panel-body">
+          <div id="commentaryPane" class="text-pane commentary-pane" tabindex="0"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script>
+    const bookOrder = [];
+    const wordIndex = Object.create(null);
+    let commentaryModel = [];
+
+    const state = {
+      books: [],
+      currentBook: 'Bereshit',
+      sourceText: '',
+      commentaryText: '',
+      commentaryFilename: '',
+      status: '',
+    };
+    let selectedCommentaryRange = null;
+    const undoStack = [];
+
+    function render(next) {
+      const previousCommentaryText = state.commentaryText;
+      Object.assign(state, next);
+
+      const commentaryPane = document.getElementById('commentaryPane');
+      if (state.commentaryText !== previousCommentaryText) {
+        const scrollTop = commentaryPane.scrollTop;
+        renderCommentaryPane(state.commentaryText || '');
+        commentaryPane.scrollTop = scrollTop;
+      }
+      document.getElementById('status').textContent = state.status || '';
+    }
+
+    function escapeHtml(text) {
+      return text
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+    }
+
+    function renderCommentaryPane(text) {
+      const commentaryPane = document.getElementById('commentaryPane');
+      selectedCommentaryRange = null;
+      commentaryModel = [];
+      const tokenRe = /[\u0591-\u05C7\u05D0-\u05EA]+/gu;
+      let html = '';
+      let lastIndex = 0;
+
+      for (const match of text.matchAll(tokenRe)) {
+        const index = match.index ?? 0;
+        const word = match[0];
+        if (index > lastIndex) {
+          const tokenText = text.slice(lastIndex, index);
+          commentaryModel.push({ type: 'text', text: tokenText });
+          html += `<span class="commentary-token">${escapeHtml(tokenText).replaceAll('\n', '<br>')}</span>`;
+        }
+        const modelIndex = commentaryModel.length;
+        commentaryModel.push({ type: 'word', text: word });
+        html += `<span class="commentary-word" data-model-index="${modelIndex}">${escapeHtml(word)}</span>`;
+        lastIndex = index + word.length;
+      }
+
+      if (lastIndex < text.length) {
+        const trailingText = text.slice(lastIndex);
+        commentaryModel.push({ type: 'text', text: trailingText });
+        html += `<span class="commentary-token">${escapeHtml(trailingText).replaceAll('\n', '<br>')}</span>`;
+      }
+
+      commentaryPane.innerHTML = `<div class="commentary-content">${html}</div>`;
+    }
+
+    function pushUndoState(entry) {
+      undoStack.push(entry);
+      if (undoStack.length > 100) {
+        undoStack.shift();
+      }
+    }
+
+    function undoLastReplacement() {
+      if (undoStack.length === 0) {
+        render({ status: 'Nothing to undo.' });
+        return;
+      }
+      const previousEntry = undoStack.pop();
+      selectedCommentaryRange = null;
+
+      const commentaryPane = document.getElementById('commentaryPane');
+      const wordElement = commentaryPane.querySelector(`[data-model-index="${previousEntry.modelIndex}"]`);
+      if (!wordElement || !commentaryModel[previousEntry.modelIndex]) {
+        render({ status: 'Undo could not be applied cleanly.' });
+        return;
+      }
+
+      commentaryModel[previousEntry.modelIndex].text = previousEntry.oldWord;
+      wordElement.textContent = previousEntry.oldWord;
+      wordElement.classList.remove('is-selected');
+      rebuildCommentaryTextFromModel();
+      render({ status: 'Undid last replacement.' });
+    }
+
+    function normalizedWord(text) {
+      return text.replace(/[\u0591-\u05C7]/gu, '').replace(/[^\u05D0-\u05EA]/gu, '');
+    }
+
+    function findLocalNikudWord(selectedWord, startBook) {
+      const normalized = normalizedWord(selectedWord);
+      if (!normalized) {
+        return;
+      }
+      const matches = wordIndex[normalized];
+      if (!matches || matches.length === 0) {
+        return null;
+      }
+      const startAt = Math.max(0, bookOrder.indexOf(startBook));
+      for (let offset = 0; offset < bookOrder.length; offset += 1) {
+        const book = bookOrder[(startAt + offset) % bookOrder.length];
+        const primaryMatch = matches.find((entry) => entry.book === book && entry.source === 'Onkelos');
+        if (primaryMatch) {
+          return primaryMatch;
+        }
+      }
+      for (let offset = 0; offset < bookOrder.length; offset += 1) {
+        const book = bookOrder[(startAt + offset) % bookOrder.length];
+        const secondaryMatch = matches.find((entry) => entry.book === book && entry.source === 'Targum Jonathan');
+        if (secondaryMatch) {
+          return secondaryMatch;
+        }
+      }
+      return matches[0] || null;
+    }
+
+    function rebuildCommentaryTextFromModel() {
+      state.commentaryText = commentaryModel.map((token) => token.text).join('');
+    }
+
+    function replaceSelectedCommentaryWord() {
+      if (!selectedCommentaryRange) {
+        return;
+      }
+
+      const { modelIndex, selectedWord, element } = selectedCommentaryRange;
+      const match = findLocalNikudWord(selectedWord, state.currentBook);
+      if (!match) {
+        render({ status: `No nikud match found in source for "${selectedWord}".` });
+        return;
+      }
+
+      pushUndoState({
+        modelIndex,
+        oldWord: selectedWord,
+        newWord: match.word,
+      });
+      commentaryModel[modelIndex].text = match.word;
+      element.textContent = match.word;
+      element.classList.remove('is-selected');
+      selectedCommentaryRange = null;
+      rebuildCommentaryTextFromModel();
+      render({ status: `Replaced "${selectedWord}" with "${match.word}" from ${match.book} (${match.source}).` });
+    }
+
+    async function requestJson(url, options = {}) {
+      const response = await fetch(url, options);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Request failed');
+      }
+      return data;
+    }
+
+    async function loadState(book = state.currentBook) {
+      render(await requestJson(`/api/state?book=${encodeURIComponent(book)}`));
+    }
+
+    async function loadWordIndex() {
+      const data = await requestJson('/api/word-index');
+      bookOrder.splice(0, bookOrder.length, ...data.books);
+      for (const key of Object.keys(wordIndex)) {
+        delete wordIndex[key];
+      }
+      Object.assign(wordIndex, data.index);
+    }
+
+    async function uploadFile(url, file) {
+      const body = new FormData();
+      body.append('book', state.currentBook);
+      body.append('file', file);
+      render(await requestJson(url, { method: 'POST', body }));
+    }
+
+    document.getElementById('fetchBtn').addEventListener('click', async () => {
+      render({ status: `Fetching ${state.currentBook} from AlHaTorah. This may take a while.` });
+      render(
+        await requestJson('/api/fetch-source', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ book: state.currentBook }),
+        })
+      );
+    });
+
+    document.getElementById('sourceBtn').addEventListener('click', () => {
+      document.getElementById('sourceInput').click();
+    });
+
+    document.getElementById('commentaryBtn').addEventListener('click', () => {
+      document.getElementById('commentaryInput').click();
+    });
+
+    document.getElementById('undoBtn').addEventListener('click', () => {
+      undoLastReplacement();
+    });
+
+    document.getElementById('saveCommentaryBtn').addEventListener('click', async () => {
+      const response = await fetch('/api/save-commentary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commentaryText: state.commentaryText || '',
+          book: state.currentBook,
+          commentaryFilename: state.commentaryFilename || '',
+        }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({ error: 'Save failed' }));
+        document.getElementById('status').textContent = data.error || 'Save failed';
+        return;
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : `${state.currentBook}-commentary.txt`;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(url);
+      render({ status: `Saved commentary as ${filename}.` });
+    });
+
+    document.getElementById('sourceInput').addEventListener('change', async (event) => {
+      const file = event.target.files[0];
+      if (!file) {
+        return;
+      }
+      await uploadFile('/api/load-source', file);
+      event.target.value = '';
+    });
+
+    document.getElementById('commentaryInput').addEventListener('change', async (event) => {
+      const file = event.target.files[0];
+      if (!file) {
+        return;
+      }
+      const body = new FormData();
+      body.append('book', state.currentBook);
+      body.append('file', file);
+      const result = await requestJson('/api/load-commentary', { method: 'POST', body });
+      render({
+        books: state.books,
+        currentBook: state.currentBook,
+        commentaryText: result.commentaryText,
+        commentaryFilename: result.commentaryFilename || '',
+        status: result.status,
+      });
+      event.target.value = '';
+    });
+
+    document.getElementById('commentaryPane').addEventListener('click', (event) => {
+      const baseTarget = event.target.nodeType === Node.TEXT_NODE ? event.target.parentElement : event.target;
+      const word = baseTarget && typeof baseTarget.closest === 'function'
+        ? baseTarget.closest('.commentary-word')
+        : null;
+      if (!word) {
+        return;
+      }
+
+      document.querySelectorAll('.commentary-word.is-selected').forEach((node) => {
+        node.classList.remove('is-selected');
+      });
+      word.classList.add('is-selected');
+      const modelIndex = Number(word.dataset.modelIndex);
+      selectedCommentaryRange = {
+        modelIndex,
+        selectedWord: word.textContent || '',
+        element: word,
+      };
+      replaceSelectedCommentaryWord();
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        undoLastReplacement();
+        return;
+      }
+    });
+
+    Promise.all([loadWordIndex(), loadState()]).catch((error) => {
+      document.getElementById('status').textContent = error.message;
+    });
+  </script>
+</body>
+</html>
